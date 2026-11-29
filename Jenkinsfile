@@ -48,7 +48,7 @@ pipeline {
             }
         }
 
-        stage('Déploiement MySQL') {
+               stage('Déploiement MySQL') {
             steps {
                 sh '''
                     docker network create $NETWORK || true
@@ -61,7 +61,7 @@ pipeline {
                           -e MYSQL_ROOT_PASSWORD=root \
                           -e MYSQL_DATABASE=test_db \
                           -v mysql-data:/var/lib/mysql \
-                          mysql:8.0
+                          mysql:latest
                     fi
 
                     echo "Attente du démarrage de MySQL..."
@@ -71,6 +71,7 @@ pipeline {
                     done
                 '''
             }
+        
         }
 
         stage('Déploiement backend-app') {
