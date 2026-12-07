@@ -13,15 +13,54 @@ pipeline {
             steps { checkout scm }
         }
 
-        stage('Build & Test Maven') {
+        stage('Build') {
             steps {
                 dir('backend') {
-                    sh 'mvn clean package'
+                    sh 'mvn clean compile'
+                }
+            }
+        }
+
+        stage('Tests') {
+            steps {
+                dir('backend') {
+                    sh 'mvn test'
                 }
             }
             post {
                 always {
                     junit allowEmptyResults: true, testResults: 'backend/target/surefire-reports/*.xml'
+                }
+            }
+        }
+
+        stage('SonarQube') {
+            steps {
+                withSonarQubeEnv('SonarQube') {
+                    dir('backend') {
+                        sh 'mvn org.sonarsource.scanner.maven:sonar-maven-plugin:sonar'
+                    }
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                dir('backend') {
+                    sh 'mvn package -DskipTests'
+                }
+            }
+            post {
+                success {
+                    archiveArtifacts artifacts: 'backend/target/*.jar', fingerprint: true
                 }
             }
         }
@@ -48,7 +87,7 @@ pipeline {
             }
         }
 
-               stage('Déploiement MySQL') {
+        stage('Déploiement MySQL') {
             steps {
                 sh '''
                     docker network create $NETWORK || true
@@ -71,7 +110,6 @@ pipeline {
                     done
                 '''
             }
-        
         }
 
         stage('Déploiement backend-app') {
@@ -108,4 +146,3 @@ pipeline {
         always { sh 'docker logout || true' }
     }
 }
-
