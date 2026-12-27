@@ -1,16 +1,21 @@
 pipeline {
     agent any
-    options { skipDefaultCheckout() }
 
     environment {
         IMAGE_NAME    = 'tasstass11/backend-app'
         K8S_NAMESPACE = 'devops'
-        KUBECONFIG    = '/etc/rancher/k3s/k3s.yaml'
+        KUBECONFIG    = '/var/lib/jenkins/.kube/minikube-config'
+    }
+
+    options {
+        skipDefaultCheckout()
     }
 
     stages {
         stage('Checkout') {
-            steps { checkout scm }
+            steps {
+                checkout scm
+            }
         }
 
         stage('Build') {
@@ -57,11 +62,7 @@ pipeline {
                 dir('backend') {
                     sh 'mvn package -DskipTests'
                 }
-            }
-            post {
-                success {
-                    archiveArtifacts artifacts: 'backend/target/*.jar', fingerprint: true
-                }
+                archiveArtifacts artifacts: 'backend/target/*.jar', fingerprint: true
             }
         }
 
@@ -87,10 +88,29 @@ pipeline {
             }
         }
 
+        stage('Vérifier le cluster (Minikube)') {
+            steps {
+                sh '''
+                    kubectl config current-context
+                    kubectl get nodes -o wide
+                    kubectl get nodes | grep -q " Ready"
+                    kubectl get pods -n kube-system
+                    for c in etcd kube-apiserver kube-controller-manager kube-scheduler kube-proxy coredns; do
+                        if kubectl get pods -n kube-system | grep "$c" | grep -q "Running"; then
+                            echo "OK : $c est Running"
+                        else
+                            echo "ERREUR : $c n'est pas Running"
+                            exit 1
+                        fi
+                    done
+                '''
+            }
+        }
+
         stage('Déploiement MySQL (K8s)') {
             steps {
                 sh '''
-                    kubectl apply -f k8s/mysql.yaml
+                    kubectl apply -f k8s/mysql.yaml -n $K8S_NAMESPACE
                     kubectl rollout status deployment/mysql -n $K8S_NAMESPACE --timeout=180s
                 '''
             }
@@ -99,7 +119,7 @@ pipeline {
         stage('Déploiement backend (K8s)') {
             steps {
                 sh '''
-                    sed "s|$IMAGE_NAME:latest|$IMAGE_NAME:$BUILD_NUMBER|" k8s/backend.yaml | kubectl apply -f -
+                    sed "s|$IMAGE_NAME:latest|$IMAGE_NAME:$BUILD_NUMBER|" k8s/backend.yaml | kubectl apply -n $K8S_NAMESPACE -f -
                     kubectl rollout status deployment/backend-app -n $K8S_NAMESPACE --timeout=300s
                 '''
             }
@@ -109,15 +129,20 @@ pipeline {
             steps {
                 sh '''
                     kubectl get pods,svc -n $K8S_NAMESPACE
+                    sleep 20
                     kubectl logs deployment/backend-app -n $K8S_NAMESPACE --tail=20
                     kubectl logs deployment/backend-app -n $K8S_NAMESPACE | grep -q "Started BackendApplication"
-                    curl -sf http://localhost:30080/projet/all
+                    NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
+                    echo "Application : http://$NODE_IP:30080/projet/all"
+                    curl -sf http://$NODE_IP:30080/projet/all
                 '''
             }
         }
     }
 
     post {
-        always { sh 'docker logout || true' }
+        always {
+            sh 'docker logout || true'
+        }
     }
 }
