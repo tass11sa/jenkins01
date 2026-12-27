@@ -3,9 +3,9 @@ pipeline {
     options { skipDefaultCheckout() }
 
     environment {
-        IMAGE_LOCAL  = 'backend-app:latest'
-        IMAGE_REMOTE = 'tasstass11/backend-app:latest'
-        NETWORK      = 'devops-net'
+        IMAGE_NAME    = 'tasstass11/backend-app'
+        K8S_NAMESPACE = 'devops'
+        KUBECONFIG    = '/etc/rancher/k3s/k3s.yaml'
     }
 
     stages {
@@ -68,7 +68,7 @@ pipeline {
         stage('Docker Build') {
             steps {
                 dir('backend') {
-                    sh 'docker build -t $IMAGE_LOCAL .'
+                    sh 'docker build -t $IMAGE_NAME:$BUILD_NUMBER -t $IMAGE_NAME:latest .'
                 }
             }
         }
@@ -80,63 +80,38 @@ pipeline {
                                                   passwordVariable: 'DOCKER_PASS')]) {
                     sh '''
                         echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
-                        docker tag $IMAGE_LOCAL $IMAGE_REMOTE
-                        docker push $IMAGE_REMOTE
+                        docker push $IMAGE_NAME:$BUILD_NUMBER
+                        docker push $IMAGE_NAME:latest
                     '''
                 }
             }
         }
 
-        stage('Déploiement MySQL') {
+        stage('Déploiement MySQL (K8s)') {
             steps {
                 sh '''
-                    docker network create $NETWORK || true
-
-                    if [ -n "$(docker ps -aq -f name=^mysql$)" ]; then
-                        docker start mysql
-                        docker network connect $NETWORK mysql || true
-                    else
-                        docker run -d --name mysql --network $NETWORK \
-                          -e MYSQL_ROOT_PASSWORD=root \
-                          -e MYSQL_DATABASE=test_db \
-                          -v mysql-data:/var/lib/mysql \
-                          mysql:latest
-                    fi
-
-                    echo "Attente du démarrage de MySQL..."
-                    for i in $(seq 1 40); do
-                        docker exec mysql mysqladmin ping -uroot -proot --silent && break
-                        sleep 3
-                    done
+                    kubectl apply -f k8s/mysql.yaml
+                    kubectl rollout status deployment/mysql -n $K8S_NAMESPACE --timeout=180s
                 '''
             }
         }
 
-        stage('Déploiement backend-app') {
+        stage('Déploiement backend (K8s)') {
             steps {
                 sh '''
-                    docker rm -f backend-app || true
-                    docker pull $IMAGE_REMOTE
-                    docker run -d --name backend-app --network $NETWORK \
-                      -p 8089:8080 \
-                      -e SPRING_DATASOURCE_URL="jdbc:mysql://mysql:3306/test_db?createDatabaseIfNotExist=true" \
-                      -e SPRING_DATASOURCE_USERNAME=root \
-                      -e SPRING_DATASOURCE_PASSWORD=root \
-                      $IMAGE_REMOTE
+                    sed "s|$IMAGE_NAME:latest|$IMAGE_NAME:$BUILD_NUMBER|" k8s/backend.yaml | kubectl apply -f -
+                    kubectl rollout status deployment/backend-app -n $K8S_NAMESPACE --timeout=300s
                 '''
             }
         }
 
-        stage('Vérification') {
+        stage('Vérification (K8s)') {
             steps {
                 sh '''
-                    for i in $(seq 1 40); do
-                        docker logs backend-app 2>&1 | grep -q "Started BackendApplication" && break
-                        sleep 3
-                    done
-                    docker ps
-                    docker logs backend-app
-                    docker logs backend-app 2>&1 | grep -q "Started BackendApplication"
+                    kubectl get pods,svc -n $K8S_NAMESPACE
+                    kubectl logs deployment/backend-app -n $K8S_NAMESPACE --tail=20
+                    kubectl logs deployment/backend-app -n $K8S_NAMESPACE | grep -q "Started BackendApplication"
+                    curl -sf http://localhost:30080/projet/all
                 '''
             }
         }
