@@ -1,6 +1,6 @@
 pipeline {
     agent any
- 
+
     environment {
         IMAGE_NAME    = 'tasstass11/backend-app'
         K8S_NAMESPACE = 'devops'
@@ -107,10 +107,20 @@ pipeline {
             }
         }
 
+        stage('Déploiement PV/PVC (K8s)') {
+            steps {
+                sh '''
+                    kubectl apply -f k8s/pv-pvc/
+                    kubectl get pv,pvc -n $K8S_NAMESPACE
+                '''
+            }
+        }
+
         stage('Déploiement MySQL (K8s)') {
             steps {
                 sh '''
-                    kubectl apply -f k8s/mysql.yaml -n $K8S_NAMESPACE
+                    kubectl apply -f k8s/deployment/mysql-deployment.yaml
+                    kubectl apply -f k8s/service/mysql-service.yaml
                     kubectl rollout status deployment/mysql -n $K8S_NAMESPACE --timeout=180s
                 '''
             }
@@ -119,8 +129,18 @@ pipeline {
         stage('Déploiement backend (K8s)') {
             steps {
                 sh '''
-                    sed "s|$IMAGE_NAME:latest|$IMAGE_NAME:$BUILD_NUMBER|" k8s/backend.yaml | kubectl apply -n $K8S_NAMESPACE -f -
+                    sed "s|$IMAGE_NAME:latest|$IMAGE_NAME:$BUILD_NUMBER|" k8s/deployment/backend-deployment.yaml | kubectl apply -f -
+                    kubectl apply -f k8s/service/backend-service.yaml
                     kubectl rollout status deployment/backend-app -n $K8S_NAMESPACE --timeout=300s
+                '''
+            }
+        }
+
+        stage('Déploiement Pod (K8s)') {
+            steps {
+                sh '''
+                    kubectl apply -f k8s/pod/test-pod.yaml
+                    kubectl wait --for=condition=Ready pod/test-pod -n $K8S_NAMESPACE --timeout=120s
                 '''
             }
         }
@@ -128,7 +148,7 @@ pipeline {
         stage('Vérification (K8s)') {
             steps {
                 sh '''
-                    kubectl get pods,svc -n $K8S_NAMESPACE
+                    kubectl get pods,svc,pv,pvc -n $K8S_NAMESPACE
                     sleep 20
                     kubectl logs deployment/backend-app -n $K8S_NAMESPACE --tail=20
                     kubectl logs deployment/backend-app -n $K8S_NAMESPACE | grep -q "Started BackendApplication"
