@@ -1,6 +1,6 @@
 pipeline {
     agent any
-
+ 
     environment {
         IMAGE_NAME    = 'tasstass11/backend-app'
         K8S_NAMESPACE = 'devops'
